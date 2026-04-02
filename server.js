@@ -122,16 +122,43 @@ app.get("/timetable", (req, res) => {
 
   const rawData = xlsx.utils.sheet_to_json(sheet, { defval: "" });
 
-  const cleaned = rawData.map((row) => {
+  let currentDay = "";
+  const cleaned = [];
+  
+  const firstRowKeys = rawData.length > 0 ? Object.keys(rawData[0]) : [];
+  const firstKey = firstRowKeys.length > 0 ? firstRowKeys[0] : "f";
+
+  for (const row of rawData) {
     const newRow = {};
+    
     for (let key in row) {
       let newKey = key.replace(/\r?\n/g, " ").trim();
+      
+      // Standardize the day column key to "DAY"
+      if (key === firstKey || newKey.toLowerCase() === "f" || newKey.toLowerCase() === "day") {
+        newKey = "DAY";
+      }
+
       if (!newKey.startsWith("__EMPTY")) {
         newRow[newKey] = row[key];
       }
     }
-    return newRow; 
-  });
+
+    // Forward fill the DAY string for merged cells
+    if (newRow["DAY"] && typeof newRow["DAY"] === "string" && newRow["DAY"].trim() !== "") {
+      currentDay = newRow["DAY"].trim().toUpperCase();
+      newRow["DAY"] = currentDay;
+    } else {
+      newRow["DAY"] = currentDay;
+    }
+
+    // Skip the generic header row if it slipped into data
+    if (newRow["Class"] && newRow["Class"].toString().trim().toUpperCase() === "CLASS") {
+      continue;
+    }
+
+    cleaned.push(newRow); 
+  }
 
   res.json(cleaned); 
 });
