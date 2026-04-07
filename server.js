@@ -14,6 +14,12 @@ import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import User from './models/User.js';
 
+const rawTimetableSchema = new mongoose.Schema({
+  data: { type: Array, required: true },
+  uploadedAt: { type: Date, default: Date.now }
+});
+const RawTimetable = mongoose.model('RawTimetable', rawTimetableSchema);
+
 // Import routes
 import authRoutes from './routes/auth.js';
 import userRoutes from './routes/users.js';
@@ -105,62 +111,81 @@ const storage = multer.diskStorage({
 
 const upload = multer({ storage });
 
-app.post("/upload-timetable", upload.single("file"), (req, res) => {
-  res.json({ message: "Timetable uploaded successfully!" });
+app.post("/upload-timetable", upload.single("file"), async (req, res) => {
+  const filePath = path.join(UPLOADS_FOLDER, "timetable.xlsx");
+  if (!fs.existsSync(filePath)) {
+    return res.status(400).json({ error: "No file uploaded" });
+  }
+
+  try {
+    const workbook = xlsx.readFile(filePath);
+    const sheetName = workbook.SheetNames[0];
+    const sheet = workbook.Sheets[sheetName];
+
+    const rawData = xlsx.utils.sheet_to_json(sheet, { defval: "" });
+
+    let currentDay = "";
+    const cleaned = [];
+    
+    const firstRowKeys = rawData.length > 0 ? Object.keys(rawData[0]) : [];
+    const firstKey = firstRowKeys.length > 0 ? firstRowKeys[0] : "f";
+
+    for (const row of rawData) {
+      const newRow = {};
+      
+      for (let key in row) {
+        let newKey = key.replace(/\r?\n/g, " ").trim();
+        
+        // Standardize the day column key to "DAY"
+        if (key === firstKey || newKey.toLowerCase() === "f" || newKey.toLowerCase() === "day") {
+          newKey = "DAY";
+        }
+
+        if (!newKey.startsWith("__EMPTY")) {
+          newRow[newKey] = row[key];
+        }
+      }
+
+      // Forward fill the DAY string for merged cells
+      if (newRow["DAY"] && typeof newRow["DAY"] === "string" && newRow["DAY"].trim() !== "") {
+        currentDay = newRow["DAY"].trim().toUpperCase();
+        newRow["DAY"] = currentDay;
+      } else {
+        newRow["DAY"] = currentDay;
+      }
+
+      // Skip the generic header row if it slipped into data
+      if (newRow["Class"] && newRow["Class"].toString().trim().toUpperCase() === "CLASS") {
+        continue;
+      }
+
+      cleaned.push(newRow); 
+    }
+
+    // Save to DB
+    await RawTimetable.deleteMany({}); // clear previous
+    await RawTimetable.create({ data: cleaned });
+
+    // clean up the file
+    fs.unlinkSync(filePath);
+
+    res.json({ message: "Timetable uploaded and saved successfully!" });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to process timetable" });
+  }
 });
 
-app.get("/timetable", (req, res) => {
-  const filePath = path.join(UPLOADS_FOLDER, "timetable.xlsx");
-
-  if (!fs.existsSync(filePath)) {
-    return res.status(404).json({ error: "No timetable uploaded yet" });
+app.get("/timetable", async (req, res) => {
+  try {
+    const doc = await RawTimetable.findOne().sort({ uploadedAt: -1 });
+    if (!doc) {
+      return res.status(404).json({ error: "No timetable uploaded yet" });
+    }
+    res.json(doc.data);
+  } catch (err) {
+    res.status(500).json({ error: "Failed to fetch timetable" });
   }
-
-  const workbook = xlsx.readFile(filePath);
-  const sheetName = workbook.SheetNames[0];
-  const sheet = workbook.Sheets[sheetName];
-
-  const rawData = xlsx.utils.sheet_to_json(sheet, { defval: "" });
-
-  let currentDay = "";
-  const cleaned = [];
-  
-  const firstRowKeys = rawData.length > 0 ? Object.keys(rawData[0]) : [];
-  const firstKey = firstRowKeys.length > 0 ? firstRowKeys[0] : "f";
-
-  for (const row of rawData) {
-    const newRow = {};
-    
-    for (let key in row) {
-      let newKey = key.replace(/\r?\n/g, " ").trim();
-      
-      // Standardize the day column key to "DAY"
-      if (key === firstKey || newKey.toLowerCase() === "f" || newKey.toLowerCase() === "day") {
-        newKey = "DAY";
-      }
-
-      if (!newKey.startsWith("__EMPTY")) {
-        newRow[newKey] = row[key];
-      }
-    }
-
-    // Forward fill the DAY string for merged cells
-    if (newRow["DAY"] && typeof newRow["DAY"] === "string" && newRow["DAY"].trim() !== "") {
-      currentDay = newRow["DAY"].trim().toUpperCase();
-      newRow["DAY"] = currentDay;
-    } else {
-      newRow["DAY"] = currentDay;
-    }
-
-    // Skip the generic header row if it slipped into data
-    if (newRow["Class"] && newRow["Class"].toString().trim().toUpperCase() === "CLASS") {
-      continue;
-    }
-
-    cleaned.push(newRow); 
-  }
-
-  res.json(cleaned); 
 });
 
 
